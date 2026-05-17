@@ -243,8 +243,24 @@ for target in TARGET_COLS:
         use_best_model=True,
     )
 
-    pred_proba = model.predict_proba(X_test)[:, 1]
-    pred_label_50 = (pred_proba >= 0.50).astype(int)
+    raw_proba = model.predict_proba(X_test)[:, 1]
+
+    # ---------------------------------------------------------
+    # PROBABILITY RECALIBRATION
+    # CatBoost 'Balanced' weights inflates the output probabilities.
+    # We logically revert this using the exact class ratio from training.
+    # ---------------------------------------------------------
+    count_0 = (y_train == 0).sum()
+    count_1 = (y_train == 1).sum()
+    weight_multiplier = count_0 / count_1
+
+    odds_inflated = raw_proba / (1.0 - raw_proba + 1e-9)
+    odds_true = odds_inflated / weight_multiplier
+    pred_proba = odds_true / (1.0 + odds_true)
+
+    # Use the empirical base rate instead of 0.50 since probabilities are now real-world
+    base_rate = count_1 / len(y_train)
+    pred_label_cutoff = (pred_proba >= base_rate).astype(int)
 
     roc_auc = roc_auc_score(y_test, pred_proba)
     pr_auc = average_precision_score(y_test, pred_proba)
@@ -255,11 +271,11 @@ for target in TARGET_COLS:
     print(f"PR-AUC:      {pr_auc:.4f}")
     print(f"Brier Score: {brier:.4f}")
 
-    print("\nConfusion matrix at threshold 0.50:")
-    print(confusion_matrix(y_test, pred_label_50))
+    print(f"\nConfusion matrix at empirical threshold {base_rate:.4f}:")
+    print(confusion_matrix(y_test, pred_label_cutoff))
 
-    print("\nClassification report at threshold 0.50:")
-    print(classification_report(y_test, pred_label_50, zero_division=0))
+    print(f"\nClassification report at empirical threshold {base_rate:.4f}:")
+    print(classification_report(y_test, pred_label_cutoff, zero_division=0))
 
     # Save model
     model_path = os.path.join(MODEL_DIR, f"catboost_{target}.cbm")
